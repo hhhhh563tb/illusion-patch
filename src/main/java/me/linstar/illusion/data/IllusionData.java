@@ -1,77 +1,105 @@
 package me.linstar.illusion.data;
 
-import com.yuushya.modelling.blockentity.transformData.*;
-import com.yuushya.modelling.registries.BlockRegistry;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.resources.model.BakedModel;
+import com.google.common.collect.ImmutableList;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.api.distmarker.OnlyIn;
+import org.jetbrains.annotations.Nullable;
 
-import javax.annotation.Nullable;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.function.BiFunction;
-
-public class IllusionData {
+/**
+ * 幻形数据：伪装成的方块、方块状态序号、渲染偏移，以及方块实体 NBT 里的 hidden 开关。
+ *
+ * <p>所有数据都存在方块实体的持久化 NBT（{@link BlockEntity#getPersistentData()}）里：</p>
+ * <pre>
+ *   IllusionData: { oX, oY, oZ, type, data: { id, state } }   // 伪装
+ *   hidden:       1b                                          // 隐藏开关，独立读写
+ * </pre>
+ *
+ * <p>NeoForge 会把这份持久化数据写进方块实体 NBT 的 {@code NeoForgeData} 标签，
+ * 所以 Create 蓝图（结构模板）和 Contraption 打包方块实体时能一起带走，解包时原样还原。</p>
+ */
+public final class IllusionData {
+    /** 伪装数据在主标签里的键名（与旧版 Illusion 保持一致）。 */
     public static final String NAME = "IllusionData";
+    /** 隐藏开关在方块实体持久化 NBT 根上的键名。 */
+    public static final String HIDDEN = "hidden";
+    /** NeoForge 把持久化数据存进方块实体 NBT 时用的键名。 */
+    public static final String NEOFORGE_DATA = "NeoForgeData";
 
-    Vec3 offset;
-    final DataType type;
-    final ModelData data;
+    private static final String OFFSET_X = "oX";
+    private static final String OFFSET_Y = "oY";
+    private static final String OFFSET_Z = "oZ";
+    private static final String TYPE = "type";
+    private static final String DATA = "data";
+    private static final String ID = "id";
+    private static final String STATE = "state";
+    private static final String AIR = "minecraft:air";
+    /** 数据类型：0 = 普通方块（旧版剩下的两个类型依赖 Yuushya，本版不再使用）。 */
+    private static final int TYPE_BLOCK = 0;
 
-    public IllusionData(CompoundTag tag, HolderLookup.Provider provider) {
-        var ox = tag.getDouble("oX");
-        var oy = tag.getDouble("oY");
-        var oz = tag.getDouble("oZ");
-        this.offset = new Vec3(ox, oy, oz);
+    private Vec3 offset;
+    private final Block block;
+    private int state;
 
-        this.type = DataType.values()[tag.getInt("type")];
-        var data = tag.getCompound("data");
-        this.data = type.supplier.apply(data, provider);
-    }
-
-    public IllusionData(final Vec3 offset, final ModelData data) {
+    private IllusionData(Vec3 offset, Block block, int state) {
         this.offset = offset;
-        this.data = data;
-        this.type = DataType.fetch(data);
+        this.block = block;
+        this.state = clamp(block, state);
     }
 
-    public CompoundTag save(HolderLookup.Provider provider) {
-        CompoundTag tag = new CompoundTag();
-        tag.putDouble("oX", offset.x);
-        tag.putDouble("oY", offset.y);
-        tag.putDouble("oZ", offset.z);
+    /**
+     * 从 NBT 读出一份伪装数据。数据结构与旧版一致，旧存档里的数据可以直接读出来。
+     */
+    public IllusionData(CompoundTag tag) {
+        this(
+                new Vec3(tag.getDouble(OFFSET_X), tag.getDouble(OFFSET_Y), tag.getDouble(OFFSET_Z)),
+                resolve(tag.getCompound(DATA).getString(ID)),
+                tag.getCompound(DATA).getInt(STATE)
+        );
+    }
 
-        tag.putInt("type", type.ordinal());
-        tag.put("data", data.saveTo(provider));
+    public static IllusionData of(Block block, int state) {
+        return new IllusionData(Vec3.ZERO, block, state);
+    }
+
+    public static IllusionData of(Block block) {
+        return new IllusionData(Vec3.ZERO, block, 0);
+    }
+
+    /** 写成 NBT（保持旧版 Illusion 的格式）。 */
+    public CompoundTag save() {
+        CompoundTag tag = new CompoundTag();
+        tag.putDouble(OFFSET_X, this.offset.x);
+        tag.putDouble(OFFSET_Y, this.offset.y);
+        tag.putDouble(OFFSET_Z, this.offset.z);
+        tag.putInt(TYPE, TYPE_BLOCK);
+
+        CompoundTag data = new CompoundTag();
+        data.putString(ID, blockId(this.block));
+        data.putInt(STATE, this.state);
+        tag.put(DATA, data);
 
         return tag;
     }
 
-    public void saveToBlock(CompoundTag tag, HolderLookup.Provider provider) {
-        tag.put(NAME, this.save(provider));
+    public Block getBlock() {
+        return this.block;
     }
 
-    public ModelData getModelData() {
-        return this.data;
+    public int getState() {
+        return this.state;
     }
 
-    public DataType getType() {
-        return this.type;
+    public void setState(int state) {
+        this.state = clamp(this.block, state);
     }
 
     public Vec3 getOffset() {
@@ -82,231 +110,132 @@ public class IllusionData {
         this.offset = offset;
     }
 
-    public enum DataType {
-        BLOCK(BlockModelData.class ,BlockModelData::new),
-        CUSTOM(YuushayaModelData.class ,YuushayaModelData::new),
-        CUSTOM_ITEM(YuushayaItemModelData.class, YuushayaItemModelData::new);
-
-        final Class<?> clazz;
-        final BiFunction<CompoundTag, HolderLookup.Provider, ModelData> supplier;
-
-        DataType(Class<?> clazz ,BiFunction<CompoundTag, HolderLookup.Provider, ModelData> supplier) {
-            this.clazz = clazz;
-            this.supplier = supplier;
+    /** 伪装成的方块状态，渲染和方块状态工具都用它。 */
+    public BlockState getBlockState() {
+        ImmutableList<BlockState> states = this.block.getStateDefinition().getPossibleStates();
+        if (states.isEmpty()) {
+            return Blocks.AIR.defaultBlockState();
         }
+        return states.get(Math.floorMod(this.state, states.size()));
+    }
 
-        public static <T extends ModelData> DataType fetch(T type){
-            return Arrays.stream(DataType.values()).filter(dataType -> dataType.clazz == type.getClass()).findFirst().orElse(null);
+    /* ------------------------------------------------------------------ */
+    /* 方块实体 NBT 读写                                                    */
+    /* ------------------------------------------------------------------ */
+
+    /** 把伪装数据写进方块实体 NBT；传 null 表示连隐藏开关一起清掉。 */
+    public static void saveToBlockEntity(BlockEntity blockEntity, @Nullable IllusionData data) {
+        CompoundTag tag = blockEntity.getPersistentData();
+        if (data == null) {
+            tag.remove(NAME);
+            tag.remove(HIDDEN);
+        } else {
+            tag.put(NAME, data.save());
         }
     }
 
-    public abstract static class ModelData{
-        private ModelData(@Nullable CompoundTag tag, @Nullable HolderLookup.Provider provider) {
-            if (tag != null) this.onLoad(tag, provider);
-        }
-        public abstract CompoundTag saveTo(HolderLookup.Provider provider);
-        protected abstract void onLoad(CompoundTag tag, @Nullable HolderLookup.Provider provider);
-
-        @OnlyIn(Dist.CLIENT)
-        public abstract BakedModel getModel();
-        @OnlyIn(Dist.CLIENT)
-        public abstract BlockState getState();
-    }
-
-    public static class YuushayaTextModelData extends ModelData{
-        List<TransformTextData> transformData;
-
-        private YuushayaTextModelData(CompoundTag tag, HolderLookup.Provider provider) {
-            super(tag, provider);
-        }
-
-        public YuushayaTextModelData(ItemStack stack){
-            super(null, null);
-            this.transformData = new ArrayList<>();
-            var tag = stack.getOrDefault(DataComponents.BLOCK_ENTITY_DATA, CustomData.EMPTY).copyTag();
-            ITransformTextDataInventory.load(tag, this.transformData);
-        }
-
-        @Override
-        public CompoundTag saveTo(HolderLookup.Provider provider) {
-            CompoundTag tag = new CompoundTag();
-            ITransformTextDataInventory.saveAdditional(tag, this.transformData, provider);
-            return tag;
-        }
-
-        @Override
-        public BakedModel getModel() {
-            return Minecraft.getInstance().getBlockRenderer().getBlockModel(this.getState());
-        }
-
-        @Override
-        public BlockState getState() {
-            return BlockRegistry.TEXT_BLOCK.get().defaultBlockState();
-        }
-
-        @Override
-        protected void onLoad(CompoundTag tag, @Nullable HolderLookup.Provider provider) {
-            this.transformData = new ArrayList<>();
-            ITransformTextDataInventory.load(tag, this.transformData);
-        }
-
-        public List<TransformTextData> transformData() {
-            return transformData;
-        }
-    }
-
-    public static class YuushayaItemModelData extends ModelData{
-        List<TransformItemData> transformData;
-
-        private YuushayaItemModelData(CompoundTag tag, HolderLookup.Provider provider) {
-            super(tag, provider);
-        }
-
-        public YuushayaItemModelData(ItemStack stack, HolderLookup.Provider provider){
-            super(null, null);
-            this.transformData = new ArrayList<>();
-            var tag = stack.getOrDefault(DataComponents.BLOCK_ENTITY_DATA, CustomData.EMPTY).copyTag();
-            ITransformItemDataInventory.load(tag, this.transformData, provider);
-        }
-
-        @Override
-        public CompoundTag saveTo(HolderLookup.Provider provider) {
-            CompoundTag tag = new CompoundTag();
-            ITransformItemDataInventory.saveAdditional(tag, this.transformData, provider);
-            return tag;
-        }
-
-        @Override
-        public BakedModel getModel() {
-            return Minecraft.getInstance().getBlockRenderer().getBlockModel(this.getState());
-        }
-
-        @Override
-        public BlockState getState() {
-            return BlockRegistry.ITEM_BLOCK.get().defaultBlockState();
-        }
-
-        @Override
-        protected void onLoad(CompoundTag tag, @Nullable HolderLookup.Provider provider) {
-            this.transformData = new ArrayList<>();
-            ITransformItemDataInventory.load(tag, this.transformData, provider);
-        }
-
-        public List<TransformItemData> transformData() {
-            return transformData;
-        }
-    }
-
-    public static class YuushayaModelData extends ModelData{
-        List<TransformBlockData> transformData;
-
-        private YuushayaModelData(CompoundTag tag, HolderLookup.Provider provider) {
-            super(tag, provider);
-        }
-
-        public YuushayaModelData(ItemStack stack){
-            super(null, null);
-            this.transformData = new ArrayList<>();
-            var tag = stack.getOrDefault(DataComponents.BLOCK_ENTITY_DATA, CustomData.EMPTY).copyTag();
-            ITransformDataInventory.load(tag, this.transformData);
-        }
-
-        @Override
-        public CompoundTag saveTo(HolderLookup.Provider provider) {
-            CompoundTag tag = new CompoundTag();
-            ITransformDataInventory.saveAdditional(tag, this.transformData, provider);
-            return tag;
-        }
-
-        @Override
-        public BakedModel getModel() {
-            return Minecraft.getInstance().getBlockRenderer().getBlockModel(this.getState());
-        }
-
-        @Override
-        public BlockState getState() {
-            return BlockRegistry.SHOW_BLOCK.get().defaultBlockState();
-        }
-
-        @Override
-        protected void onLoad(CompoundTag tag, @Nullable HolderLookup.Provider provider) {
-            this.transformData = new ArrayList<>();
-            ITransformDataInventory.load(tag, this.transformData);
-        }
-
-        public List<TransformBlockData> transformData() {
-            return transformData;
-        }
-    }
-
-    public static class BlockModelData extends ModelData{
-        public static final String AIR = "minecraft:air";
-
-        Block block;
-        int state;
-
-        public BlockModelData(Block block, int state) {
-            super(null, null);
-            this.block = block;
-            this.state = state;
-        }
-
-        private BlockModelData(CompoundTag tag, HolderLookup.Provider provider) {
-            super(tag, provider);
-        }
-
-        @Override
-        public CompoundTag saveTo(HolderLookup.Provider provider) {
-            CompoundTag tag = new CompoundTag();
-            tag.putInt("state", state);
-            var location = BuiltInRegistries.BLOCK.getKey(this.block);
-            tag.putString("id", (location != null) ? location.toString() : AIR);
-
-            return tag;
-        }
-
-        @Override
-        public BakedModel getModel() {
-            return Minecraft.getInstance().getBlockRenderer().getBlockModel(this.getState());
-        }
-
-        @Override
-        public BlockState getState() {
-            return block.getStateDefinition().getPossibleStates().get(state);
-        }
-
-        @Override
-        protected void onLoad(CompoundTag tag, @Nullable HolderLookup.Provider provider) {
-            var blockId = tag.getString("id");
-            var state = tag.getInt("state");
-
-            var block = BuiltInRegistries.BLOCK.get(ResourceLocation.tryParse(blockId));
-            this.block = (block != null) ? block : Blocks.AIR;
-            this.state = state;
-        }
-
-        public Block block() {
-            return this.block;
-        }
-
-        public int state() {
-            return this.state;
-        }
-
-        public void setState(int state) {
-            this.state = state;
-        }
-    }
-
-    public static boolean containsData(BlockGetter getter, BlockPos pos){
-        if (getter == null) return false;
+    @Nullable
+    public static IllusionData get(BlockEntity blockEntity) {
         try {
-            var blockEntity = getter.getBlockEntity(pos);
-            if (blockEntity == null) return false;
+            CompoundTag tag = blockEntity.getPersistentData();
+            if (!tag.contains(NAME, Tag.TAG_COMPOUND)) {
+                return null;
+            }
+            return new IllusionData(tag.getCompound(NAME));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
-            return blockEntity.getPersistentData().contains(IllusionData.NAME);
-        }catch (Exception e){
+    @Nullable
+    public static IllusionData get(BlockGetter getter, BlockPos pos) {
+        if (getter == null) {
+            return null;
+        }
+        try {
+            BlockEntity blockEntity = getter.getBlockEntity(pos);
+            return blockEntity == null ? null : get(blockEntity);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 这个方块是否有伪装（渲染 mixin 用）。 */
+    public static boolean containsData(BlockGetter getter, BlockPos pos) {
+        return get(getter, pos) != null;
+    }
+
+    public static boolean hasIllusion(BlockEntity blockEntity) {
+        try {
+            return blockEntity.getPersistentData().contains(NAME, Tag.TAG_COMPOUND);
+        } catch (Exception ignored) {
             return false;
         }
+    }
+
+    public static boolean isHidden(BlockEntity blockEntity) {
+        try {
+            return blockEntity.getPersistentData().getBoolean(HIDDEN);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isHidden(BlockGetter getter, BlockPos pos) {
+        if (getter == null) {
+            return false;
+        }
+        try {
+            BlockEntity blockEntity = getter.getBlockEntity(pos);
+            return blockEntity != null && isHidden(blockEntity);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void setHidden(BlockEntity blockEntity, boolean hidden) {
+        CompoundTag tag = blockEntity.getPersistentData();
+        if (hidden) {
+            tag.putBoolean(HIDDEN, true);
+        } else {
+            tag.remove(HIDDEN);
+        }
+    }
+
+    /**
+     * 一个原始 NBT（可能是方块实体完整 NBT，也可能是持久化数据本身）里是否带伪装或隐藏标记。
+     * 收发方块实体的更新包时用来判断要不要刷新方块。
+     */
+    public static boolean hasAnyData(@Nullable CompoundTag tag) {
+        if (tag == null) {
+            return false;
+        }
+        if (tag.contains(NAME) || tag.getBoolean(HIDDEN)) {
+            return true;
+        }
+        if (tag.contains(NEOFORGE_DATA, Tag.TAG_COMPOUND)) {
+            CompoundTag nested = tag.getCompound(NEOFORGE_DATA);
+            return nested.contains(NAME) || nested.getBoolean(HIDDEN);
+        }
+        return false;
+    }
+
+    private static int clamp(Block block, int state) {
+        int size = block.getStateDefinition().getPossibleStates().size();
+        return size <= 0 ? 0 : Math.floorMod(state, size);
+    }
+
+    private static Block resolve(String id) {
+        ResourceLocation location = ResourceLocation.tryParse(id);
+        if (location == null) {
+            return Blocks.AIR;
+        }
+        Block block = BuiltInRegistries.BLOCK.get(location);
+        return block == null ? Blocks.AIR : block;
+    }
+
+    private static String blockId(Block block) {
+        ResourceLocation location = BuiltInRegistries.BLOCK.getKey(block);
+        return location == null ? AIR : location.toString();
     }
 }
